@@ -117,9 +117,15 @@ export class ImportApiflowDto {
    */
   @Rule(RuleType.boolean().required())
     cover: boolean;
+  // 目标目录 ID，空字符串表示项目根目录
+  @Rule(RuleType.string().allow(''))
+    targetFolderId?: string;
   /**
    * 导入文档信息
    */
   @Rule(getSchema(ApiflowDocInfo))
-    moyuData: ApiflowDocInfo;
+    moyuData?: ApiflowDocInfo;
+  // 目录覆盖数据独立提交，防止旧服务端误执行整项目覆盖
+  @Rule(getSchema(ApiflowDocInfo))
+    folderData?: ApiflowDocInfo;
 }

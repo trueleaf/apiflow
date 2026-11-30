@@ -1,6 +1,6 @@
 {
   "name": "@apiflow/server",
-  "version": "0.9.84",
+  "version": "0.9.85",
   "description": "",
   "type": "module",
   "private": true,

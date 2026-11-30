@@ -61,27 +61,73 @@ test.describe('ApiflowImport', () => {
     const appendRadio = contentPage.locator('.el-radio').filter({ hasText: /追加方式|Append/ });
     await expect(appendRadio).toBeVisible({ timeout: 3000 });
   });
-  // 测试用例4: 选择覆盖导入方式弹出确认框
-  test('选择覆盖导入方式弹出确认框', async ({ contentPage, clearCache, createProject }) => {
+  test('覆盖导入只替换目标子树并在提交时确认范围', async ({ contentPage, clearCache, createProject, createNode }) => {
     await clearCache();
     await createProject();
     await contentPage.waitForURL(/.*?#?\/workbench/, { timeout: 5000 });
-    // 点击导入文档按钮
-    const moreBtn = contentPage.locator('[data-testid="banner-tool-more-btn"]');
-    await moreBtn.click();
-    const importItem = contentPage.locator('.tool-panel .dropdown-item').filter({ hasText: /导入文档/ });
-    await expect(importItem).toBeVisible({ timeout: 5000 });
-    await importItem.click();
-    // 点击覆盖方式radio
-    const coverRadio = contentPage.locator('.el-radio').filter({ hasText: /覆盖方式|Override/ });
-    await coverRadio.click();
-    // 验证确认对话框出现
-    const confirmDialog = contentPage.locator('.cl-confirm-container').filter({ hasText: /覆盖后的数据将无法还原|cannot be restored/ });
-    await expect(confirmDialog).toBeVisible({ timeout: 3000 });
-    // 取消操作
-    const cancelBtn = confirmDialog.locator('.el-button').filter({ hasText: /取消|Cancel/ });
-    await cancelBtn.click();
-    await expect(confirmDialog).not.toBeVisible({ timeout: 5000 });
+    // 在同一个父目录中准备目标子树和需要保留的同级目录
+    const parentId = await createNode(contentPage, { nodeType: 'folder', name: '业务目录' });
+    const targetId = await createNode(contentPage, { nodeType: 'folder', name: '订单目录', pid: parentId });
+    const siblingId = await createNode(contentPage, { nodeType: 'folder', name: '库存目录', pid: parentId });
+    const oldFolderId = await createNode(contentPage, { nodeType: 'folder', name: '旧子目录', pid: targetId });
+    await createNode(contentPage, { nodeType: 'http', name: '旧订单接口', pid: oldFolderId });
+    await createNode(contentPage, { nodeType: 'http', name: '库存接口', pid: siblingId });
+
+    await contentPage.getByTestId('banner-tool-more-btn').click();
+    await contentPage.locator('.tool-panel .dropdown-item').filter({ hasText: /导入文档/ }).click();
+    const importPage = contentPage.locator('.doc-import');
+    await importPage.locator('.source-item').filter({ hasText: /粘贴内容|Paste/ }).click();
+    await importPage.locator('.paste-import textarea').fill(JSON.stringify({
+      openapi: '3.0.0',
+      info: { title: '目录覆盖测试', version: '1.0.0' },
+      paths: {
+        '/orders': { get: { tags: ['新子目录'], summary: '新订单接口', responses: { '200': { description: 'OK' } } } },
+      },
+    }));
+    await importPage.getByRole('button', { name: '解析内容' }).click();
+    await importPage.locator('.el-radio').filter({ hasText: '覆盖方式' }).click();
+    await importPage.locator('.el-checkbox').filter({ hasText: '目标目录' }).click();
+    const targetTree = importPage.locator('.doc-nav');
+    await targetTree.getByText('业务目录', { exact: true }).click();
+    const targetCheckbox = targetTree.locator('.el-tree-node__content')
+      .filter({ hasText: '订单目录' }).locator('.el-checkbox');
+    const submitBtn = importPage.getByRole('button', { name: '确定导入' });
+    const confirmDialog = contentPage.locator('.cl-confirm-container');
+
+    // 取消目录勾选后，提交时应提示整项目范围，取消确认则保留旧数据
+    await targetCheckbox.click();
+    await targetCheckbox.click();
+    await submitBtn.click();
+    await expect(confirmDialog).toContainText('将覆盖整个项目');
+    await confirmDialog.getByRole('button', { name: '取消' }).click();
+    const bannerTree = contentPage.getByTestId('banner-doc-tree');
+    await expect(bannerTree.getByText('旧订单接口', { exact: true })).toBeVisible();
+
+    // 确认覆盖后，目标目录原 ID 保留，新接口仍位于其下，同级资料完整
+    await targetCheckbox.click();
+    await submitBtn.click();
+    await expect(confirmDialog).toContainText('将覆盖目录「业务目录 / 订单目录」下的全部内容');
+    await confirmDialog.locator('.el-button--primary').click();
+    await expect(contentPage.getByText('导入成功', { exact: true })).toBeVisible();
+    const parentNode = bannerTree.locator(`[data-test-node-id="${parentId}"]`);
+    if (await parentNode.locator('xpath=ancestor::*[@role="treeitem"][1]').getAttribute('aria-expanded') !== 'true') {
+      await parentNode.click();
+    }
+    const targetNode = bannerTree.locator(`[data-test-node-id="${targetId}"]`);
+    await expect(targetNode).toBeVisible();
+    const targetTreeItem = targetNode.locator('xpath=ancestor::*[@role="treeitem"][1]');
+    if (await targetTreeItem.getAttribute('aria-expanded') !== 'true') {
+      await targetNode.click();
+    }
+    await expect(targetTreeItem.getByText('旧子目录', { exact: true })).toHaveCount(0);
+    const newFolder = targetTreeItem.getByText('新子目录', { exact: true });
+    await newFolder.click();
+    await expect(targetTreeItem.getByText('新订单接口', { exact: true })).toBeVisible();
+    const siblingNode = bannerTree.locator(`[data-test-node-id="${siblingId}"]`);
+    if (await siblingNode.locator('xpath=ancestor::*[@role="treeitem"][1]').getAttribute('aria-expanded') !== 'true') {
+      await siblingNode.click();
+    }
+    await expect(bannerTree.getByText('库存接口', { exact: true })).toBeVisible();
   });
   // 测试用例5: 无数据时点击确定导入显示警告
   test('无数据时点击确定导入显示警告', async ({ contentPage, clearCache, createProject }) => {
@@ -250,15 +296,15 @@ test.describe('ApiflowImport', () => {
     await parseBtn.click();
     const previewTree = importPage.locator('.el-tree');
     await expect(previewTree.locator('.custom-tree-node').filter({ hasText: '新接口-覆盖导入' })).toBeVisible({ timeout: 5000 });
-    // 选择覆盖方式并确认
+    // 提交无目标目录的覆盖导入，确认整项目范围
     const coverRadio = contentPage.locator('.el-radio').filter({ hasText: /覆盖方式|Override/ });
     await coverRadio.click();
-    const confirmDialog = contentPage.locator('.cl-confirm-container');
-    await expect(confirmDialog).toBeVisible({ timeout: 3000 });
-    const confirmBtn = confirmDialog.locator('.el-button--primary');
-    await confirmBtn.click();
     const submitBtn = importPage.locator('.submit-wrap .el-button--primary').filter({ hasText: /确定导入|Import/ });
     await submitBtn.click();
+    const confirmDialog = contentPage.locator('.cl-confirm-container');
+    await expect(confirmDialog).toContainText('将覆盖整个项目');
+    const confirmBtn = confirmDialog.locator('.el-button--primary');
+    await confirmBtn.click();
     // 验证旧节点被替换,新节点出现
     await expect(bannerTree.locator('.el-tree-node__content').filter({ hasText: '新接口-覆盖导入' }).first()).toBeVisible({ timeout: 10000 });
     await expect(bannerTree.locator('.el-tree-node__content').filter({ hasText: '旧接口-将被覆盖' })).toHaveCount(0);

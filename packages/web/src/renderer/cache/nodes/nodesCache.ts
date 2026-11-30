@@ -330,61 +330,61 @@ export class ApiNodesCache {
       return [];
     }
   }
-  // 覆盖替换所有接口文档
-  async replaceAllNodes(nodes: ApiNode[], projectId: string): Promise<boolean> {
+  // 按目标目录和导入方式更新项目文档
+  async importNodes(nodes: ApiNode[], projectId: string, options: { cover: boolean; targetFolderId: string }): Promise<boolean> {
+    const { cover, targetFolderId } = options;
+    const processedDocs = this.prepareDocsWithNewIds(nodes, projectId, targetFolderId);
     const db = await this.getDB();
     const tx = db.transaction(this.storeName, "readwrite");
     const store = tx.objectStore(this.storeName);
     try {
-      let existingDocs: ApiNode[];
-      try {
+      if (targetFolderId) {
+        const folder: ApiNode | undefined = await store.get(targetFolderId);
+        if (!folder || folder.projectId !== projectId || folder.info.type !== 'folder' || folder.isDeleted) {
+          await tx.done;
+          return false;
+        }
+      }
+      let replacedDocs: ApiNode[] = [];
+      if (cover) {
         const index = store.index(config.cacheConfig.apiNodesCache.projectIdIndex);
-        existingDocs = await index.getAll(projectId);
-      } catch (error) {
-        logger.error('按索引读取节点失败，使用全量数据', { error });
-        const allDocs = await store.getAll();
-        existingDocs = allDocs.filter((doc) => doc.projectId === projectId);
+        const existingDocs: ApiNode[] = await index.getAll(projectId);
+        if (targetFolderId) {
+          const childrenByPid = new Map<string, ApiNode[]>();
+          for (const doc of existingDocs) {
+            const children = childrenByPid.get(doc.pid) ?? [];
+            children.push(doc);
+            childrenByPid.set(doc.pid, children);
+          }
+          const subtreeIds = new Set([targetFolderId]);
+          for (const parentId of subtreeIds) {
+            for (const child of childrenByPid.get(parentId) ?? []) {
+              if (subtreeIds.has(child._id)) continue;
+              subtreeIds.add(child._id);
+              if (!child.isDeleted) replacedDocs.push(child);
+            }
+          }
+        } else {
+          replacedDocs = existingDocs.filter(doc => !doc.isDeleted);
+        }
       }
-      const updatedTimestamp = new Date().toISOString();
-      for (const doc of existingDocs) {
-        await store.put({
-          ...doc,
-          isDeleted: true,
-          updatedAt: updatedTimestamp,
-        }, doc._id);
-      }
-      const { processedDocs } = this.prepareDocsWithNewIds(nodes, projectId);
-      for (const doc of processedDocs) {
-        await store.put(doc, doc._id);
-      }
-      await tx.done;
-      await this.updateProjectNodeNum(projectId);
-      this.bannerCache.delete(projectId);
-      return true;
+      const updatedAt = new Date().toISOString();
+      await Promise.all([
+        ...replacedDocs.map(doc => store.put({ ...doc, isDeleted: true, updatedAt }, doc._id)),
+        ...processedDocs.map(doc => store.put(doc, doc._id)),
+        tx.done,
+      ]);
     } catch (error) {
-      logger.error('覆盖导入节点失败', { error });
-      return false;
+      try {
+        tx.abort();
+      } catch {
+        // 事务已经自动中止
+      }
+      await tx.done.catch(() => {});
+      throw error;
     }
-  }
-  // 批量追加接口文档
-  async appendNodes(nodes: ApiNode[], projectId: string): Promise<string[]> {
-    const successIds: string[] = [];
-    try {
-      const db = await this.getDB();
-      const { processedDocs } = this.prepareDocsWithNewIds(nodes, projectId);
-      const savePromises = processedDocs.map(async (doc) => {
-        await db.put(this.storeName, doc, doc._id);
-        return doc._id;
-      });
-      const savedIds = await Promise.all(savePromises);
-      successIds.push(...savedIds);
-      await this.updateProjectNodeNum(projectId);
-      this.bannerCache.delete(projectId);
-      return successIds;
-    } catch (error) {
-      logger.error('追加节点失败', { error });
-      return successIds;
-    }
+    await this.refreshProjectNodeNum(projectId);
+    return true;
   }
   // 更新项目内节点数量(不包含文件夹)
   private async updateProjectNodeNum(projectId: string): Promise<number | null> {
@@ -425,41 +425,15 @@ export class ApiNodesCache {
     return this.getApiNodesAsTree(projectId, 'folder');
   }
   // 创建ID映射并更新文档关系
-  private prepareDocsWithNewIds(
-    docs: ApiNode[],
-    projectId: string
-  ): {
-    processedDocs: ApiNode[];
-    idMapping: Map<string, string>;
-  } {
-    const idMapping = new Map<string, string>();
-    const processedDocs: ApiNode[] = [];
-    // 第一步：为所有文档生成新的ID并创建映射
-    for (const doc of docs) {
-      const oldId = doc._id;
-      const newId = nanoid();
-      idMapping.set(oldId, newId);
-      // 创建文档副本并更新基本信息
-      const processedDoc = {
-        ...doc,
-        _id: newId,
-        projectId,
-        // 暂时保留原始pid，稍后会更新
-      };
-      processedDocs.push(processedDoc);
-    }
-    // 第二步：更新所有父子关系
-    for (const doc of processedDocs) {
-      if (doc.pid) {
-        // 如果父ID在映射中存在，使用新的父ID
-        const newParentId = idMapping.get(doc.pid);
-        if (newParentId) {
-          doc.pid = newParentId;
-        }
-        // 如果父ID不在导入的文档中，保留原始pid（可能是挂载到现有节点）
-      }
-    }
-    return { processedDocs, idMapping };
+  private prepareDocsWithNewIds(docs: ApiNode[], projectId: string, targetFolderId: string): ApiNode[] {
+    const entries = docs.map(doc => ({ doc, id: nanoid() }));
+    const idMapping = new Map(entries.filter(({ doc }) => doc._id).map(({ doc, id }) => [doc._id, id]));
+    return entries.map(({ doc, id }) => ({
+      ...doc,
+      _id: id,
+      projectId,
+      pid: idMapping.get(doc.pid) ?? targetFolderId,
+    }));
   }
 }
 // 导出单例

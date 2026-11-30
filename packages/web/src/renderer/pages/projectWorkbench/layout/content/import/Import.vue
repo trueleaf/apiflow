@@ -108,22 +108,24 @@
           </el-radio-group>
         </SConfig>
         <SConfig :has-check="false" :label="t('导入方式')" :description="t('请谨慎选择导入方式')">
-          <el-radio-group v-model="formInfo.cover" @change="handleChangeIsCover">
+          <el-radio-group v-model="formInfo.cover">
             <el-radio :value="false">{{ t('追加方式') }}</el-radio>
             <el-radio :value="true">{{ t('覆盖方式') }}</el-radio>
           </el-radio-group>
         </SConfig>
         <SConfig
           :label="t('目标目录')"
-          :description="t('选择需要挂载的节点，不选择则默认挂载到根目录')"
+          :description="t('选择挂载目录，未选择时导入到根目录')"
+          :disabled="loading || loading2"
           @change="handleToggleTargetFolder"
         >
           <template #default="prop">
             <SLoading :loading="loading2">
-              <div v-show="prop.isEnabled" class="doc-nav">
+              <div v-if="prop.isEnabled" class="doc-nav">
                 <el-tree
                   ref="docTree2"
                   :data="navTreeData"
+                  :props="{ label: 'name' }"
                   node-key="_id"
                   show-checkbox
                   :expand-on-click-node="true"
@@ -132,7 +134,7 @@
                 >
                   <template #default="scope">
                     <div class="custom-tree-node" tabindex="0">
-                      <img :src="folderIcon" width="16px" height="16px" alt="folder">
+                      <Folder :size="16" aria-hidden="true" />
                       <span :title="scope.data.name" class="node-name text-ellipsis ml-1">{{ scope.data.name }}</span>
                     </div>
                   </template>
@@ -143,7 +145,7 @@
         </SConfig>
       </div>
       <div class="submit-wrap">
-        <el-button :loading="loading" type="primary" :disabled="stats.docCount === 0" @click="handleSubmit">
+        <el-button :loading="loading" type="primary" :disabled="stats.docCount === 0 || loading2" @click="handleSubmit">
           {{ t('确定导入') }}
         </el-button>
       </div>
@@ -163,15 +165,16 @@ import PasteImport from './components/PasteImport.vue'
 import AiImport from './components/AiImport.vue'
 import FormatSelector from './components/FormatSelector.vue'
 import { ref, computed, type Ref } from 'vue'
-import { ClConfirm } from '@/components/ui/cleanDesign/clConfirm/ClConfirm2';
-import { FileUp, Link, ClipboardCopy, FileQuestion, Sparkles } from 'lucide-vue-next'
+import { ClConfirm } from '@/components/ui/cleanDesign/clConfirm/ClConfirm2'
+import { FileUp, Link, ClipboardCopy, FileQuestion, Folder, Sparkles } from 'lucide-vue-next'
+import { escape } from 'lodash-es'
 import type { ApidocBanner, HttpNode, FolderNode } from '@src/types'
 import type { OpenAPIV3, OpenAPIV2 } from 'openapi-types'
 import { router } from '@/router/index'
 import { request } from '@/api/api'
 import { useI18n } from 'vue-i18n'
 import { message } from '@/helper'
-import type { TreeNodeOptions } from 'element-plus/lib/components/tree/src/tree.type'
+import type { TreeInstance } from 'element-plus'
 import { OpenApiTranslator, type OpenApiFolderNamedType } from './openapi'
 import { PostmanTranslator } from './postman'
 import { requestMethods } from '@/data/data'
@@ -204,7 +207,6 @@ const runtimeStore = useRuntime()
 const isStandalone = computed(() => runtimeStore.networkMode === 'offline')
 const bannerStore = useBanner()
 const projectId = router.currentRoute.value.query.id as string
-const folderIcon = new URL('@/assets/imgs/apidoc/folder.png', import.meta.url).href
 // 数据来源类型
 const currentSourceType: Ref<ImportSourceType | 'ai'> = ref('file')
 const importSources = [
@@ -214,7 +216,7 @@ const importSources = [
   { label: 'AI智能识别', value: 'ai' as const, icon: Sparkles, desc: 'AI 自动识别格式' },
 ]
 // 目标树
-const docTree2: Ref<TreeNodeOptions['store'] | null> = ref(null)
+const docTree2 = ref<TreeInstance>()
 // 加载状态
 const loading = ref(false)
 const loading2 = ref(false)
@@ -238,7 +240,7 @@ const parsedData: Ref<unknown> = ref(null)
 // 导航树数据
 const navTreeData = ref<ApidocBanner[]>([])
 // 当前挂载节点
-const currentMountedNode: Ref<HttpNode | null> = ref(null)
+const targetFolder = ref<{ id: string; path: string } | null>(null)
 // 统计信息
 const stats = computed(() => {
   const docs = formInfo.value.moyuData.docs || []
@@ -353,66 +355,70 @@ const handleError = () => {
 const handleChangeNamedType = () => {
   convertData(selectedFormat.value)
 }
-// 改变导入方式
-const handleChangeIsCover = (val: string | number | boolean | undefined) => {
-  if (val) {
-    ClConfirm({
-      content: t('覆盖后的数据将无法还原'),
-      title: t('提示'),
-      confirmButtonText: t('确定/ImportCoverOverwrite'),
-      cancelButtonText: t('取消'),
-      type: 'warning',
-    }).catch(err => {
-      if (err === 'cancel' || err === 'close') {
-        formInfo.value.cover = false
-      }
-    })
-  }
-}
 // 节点选中状态改变
-const handleCheckChange = (data: any, checkedInfo: { checkedKeys: (string | number)[] }) => {
-  docTree2.value?.setCheckedKeys([])
-  if (checkedInfo.checkedKeys.length > 0) {
-    docTree2.value?.setCheckedKeys([data._id])
+const handleCheckChange = (data: ApidocBanner, checkedInfo: { checkedKeys: (string | number)[] }) => {
+  const checked = checkedInfo.checkedKeys.includes(data._id)
+  docTree2.value?.setCheckedKeys(checked ? [data._id] : [])
+  if (!checked) {
+    targetFolder.value = null
+    return
   }
-  currentMountedNode.value = data
+  const names: string[] = []
+  let node = docTree2.value?.getNode(data._id)
+  while (node?.level) {
+    names.unshift(node.label)
+    node = node.parent ?? undefined
+  }
+  targetFolder.value = { id: data._id, path: names.join(' / ') }
 }
 // 切换目标文件夹
 const handleToggleTargetFolder = async (val: boolean) => {
-  currentMountedNode.value = null
-  if (val) {
+  targetFolder.value = null
+  navTreeData.value = []
+  if (!val) return
+  loading2.value = true
+  try {
     if (isStandalone.value) {
-      const banner = await apiNodesCache.getApiNodesAsTree(projectId)
-      navTreeData.value = banner
-      return
+      navTreeData.value = await apiNodesCache.getDocTree(projectId)
+    } else {
+      const { data } = await request.get('/api/project/doc_tree_folder_node', { params: { projectId } })
+      navTreeData.value = data
     }
-    loading2.value = true
-    const params = { projectId }
-    request
-      .get('/api/project/doc_tree_folder_node', { params })
-      .then(res => {
-        navTreeData.value = res.data
-      })
-      .catch(() => {})
-      .finally(() => {
-        loading2.value = false
-      })
+  } catch {
+    navTreeData.value = []
+  } finally {
+    loading2.value = false
   }
 }
 // 确定导入
 const handleSubmit = async () => {
+  if (loading.value || loading2.value || stats.value.docCount === 0) return
+  const cover = formInfo.value.cover
+  const target = targetFolder.value
+  const sourceDocs = formInfo.value.moyuData.docs
+  const standalone = isStandalone.value
+  loading.value = true
   try {
-    if (!formInfo.value.moyuData.docs || formInfo.value.moyuData.docs.length === 0) {
-      message.warning(t('请选择需要导入的文件'))
-      return
+    if (cover) {
+      const projectWarning = standalone
+        ? t('将覆盖整个项目的接口文档和目录。')
+        : t('将覆盖整个项目的接口文档、目录和 Host 配置。')
+      const confirmed = await ClConfirm({
+        content: target
+          ? t('将覆盖目录「{path}」下的全部内容，目录本身会保留。', { path: escape(target.path) })
+          : projectWarning,
+        title: t('提示'),
+        confirmButtonText: t('确定/ImportCoverOverwrite'),
+        cancelButtonText: t('取消'),
+        type: 'warning',
+      }).then(() => true, () => false)
+      if (!confirmed) return
     }
-    const mountedId = currentMountedNode.value?._id
-    const docs = formInfo.value.moyuData.docs.map(val => {
+    const docs = sourceDocs.map(val => {
       const doc = { ...val } as (HttpNode | FolderNode) & { children?: unknown[] }
       delete doc.children
       const normalizedDoc = {
         ...doc,
-        pid: !val.pid && mountedId ? mountedId : val.pid,
         isFolder: val.info.type === 'folder',
         info: {
           ...val.info,
@@ -433,27 +439,26 @@ const handleSubmit = async () => {
         },
       }
     })
-    if (isStandalone.value && formInfo.value.cover) {
-      const copiedDocs = JSON.parse(JSON.stringify(docs)) as HttpNode[]
-      await apiNodesCache.replaceAllNodes(copiedDocs, projectId)
-      bannerStore.getDocBanner({ projectId })
-      message.success(t('导入成功'))
-      return
-    } else if (isStandalone.value && !formInfo.value.cover) {
-      const copiedDocs = JSON.parse(JSON.stringify(docs)) as HttpNode[]
-      await apiNodesCache.appendNodes(copiedDocs, projectId)
-      bannerStore.getDocBanner({ projectId })
-      message.success(t('导入成功'))
-      return
-    }
-    loading.value = true
-    const params = {
-      projectId,
-      cover: formInfo.value.cover,
-      moyuData: {
-        ...formInfo.value.moyuData,
+    const targetFolderId = target?.id ?? ''
+    if (standalone) {
+      const copiedDocs = JSON.parse(JSON.stringify(docs)) as (HttpNode | FolderNode)[]
+      const imported = await apiNodesCache.importNodes(copiedDocs, projectId, { cover, targetFolderId })
+      if (!imported) {
+        message.warning(t('目标目录已失效，请重新选择'))
+        return
+      }
+    } else {
+      const health = targetFolderId ? await request.get('/api/health').catch(() => null) : null
+      const supportsScopedOverwrite = health?.data?.scopedFolderOverwrite === true
+      if (cover && targetFolderId && !supportsScopedOverwrite) {
+        message.warning(t('当前服务端不支持目录覆盖，请升级服务端后重试'))
+        return
+      }
+      const importedIds = new Set(docs.map(doc => doc._id).filter(Boolean))
+      const importData = {
         docs: docs.map(({ isDeleted, ...doc }) => {
-          const onlineDoc = { ...doc, isEnabled: !isDeleted }
+          const pid = supportsScopedOverwrite || importedIds.has(doc.pid) ? doc.pid : targetFolderId
+          const onlineDoc = { ...doc, pid, isEnabled: !isDeleted }
           if (!('item' in onlineDoc)) return onlineDoc
           return {
             ...onlineDoc,
@@ -463,20 +468,22 @@ const handleSubmit = async () => {
             },
           }
         }),
-      },
+      }
+      const scopedData = cover && targetFolderId
+        ? { targetFolderId, folderData: importData }
+        : { moyuData: importData, ...(supportsScopedOverwrite ? { targetFolderId } : {}) }
+      const response = await request.post('/api/project/import/moyu', {
+        projectId,
+        cover,
+        ...scopedData,
+      }).catch(() => null)
+      if (response?.data?.success !== true) return
     }
-    request
-      .post('/api/project/import/moyu', params)
-      .then(() => {
-        bannerStore.getDocBanner({ projectId })
-        message.success(t('导入成功'))
-      })
-      .catch(() => {})
-      .finally(() => {
-        loading.value = false
-      })
-  } catch (error) {
-    message.warning((error as Error).message)
+    await bannerStore.getDocBanner({ projectId }).catch(() => {})
+    message.success(t('导入成功'))
+  } catch {
+    message.warning(t('导入失败，请重试'))
+  } finally {
     loading.value = false
   }
 }

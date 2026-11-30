@@ -11,7 +11,7 @@ import fsExtra from 'fs-extra'
 import path from 'path'
 import docx from 'docx'
 import type { Paragraph as ParagraphType, Table as TableType } from 'docx';
-import { convertPlainArrayDataToTreeData, dfsForest } from '../../utils/utils.js';
+import { convertPlainArrayDataToTreeData, dfsForest, throwError } from '../../utils/utils.js';
 import { Project } from '../../entity/project/project.js';
 import { DocPrefixServer } from './doc_prefix.js';
 import { Types } from 'mongoose';
@@ -21,6 +21,7 @@ import { fileURLToPath } from 'url';
 import type { OpenAPIResponse } from '../../types/doc/openapi.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const projectImports = new Map<string, Promise<void>>();
 
 @Provide()
 export class DocImportAndExportService {
@@ -1155,54 +1156,151 @@ export class DocImportAndExportService {
     return Buffer.from(markdownContent, 'utf-8');
   }
 
-  /**
-   * 导入apiflow格式文档
-   */
+  // 按项目顺序执行导入
   async importApiflow(params: ImportApiflowDto) {
-    const { projectId, cover, moyuData } = params;
+    const { projectId } = params;
     await this.commonControl.checkDocOperationPermissions(projectId);
+    const previousImport = projectImports.get(projectId) ?? Promise.resolve();
+    const currentImport = previousImport.catch(() => {}).then(() => this.importProjectDocs(params));
+    projectImports.set(projectId, currentImport);
+    try {
+      await currentImport;
+    } finally {
+      if (projectImports.get(projectId) === currentImport) projectImports.delete(projectId);
+    }
+  }
+  // 验证导入目标并写入文档
+  private async importProjectDocs(params: ImportApiflowDto) {
+    const { projectId, cover, folderData } = params;
+    const moyuData = folderData ?? params.moyuData;
+    if (!moyuData || (folderData && (!cover || !params.targetFolderId || params.moyuData))) {
+      return throwError(1001, '导入参数无效');
+    }
     const { docs = [], hosts = [] } = moyuData;
-    const importUserName = this.ctx.tokenInfo?.loginName || 'imported';
-    const convertDocs = docs.map((docInfo) => {
-      const newId = new Types.ObjectId().toString()
-      const oldId = docInfo._id.toString();
-      docs.forEach(originDoc => {
-        if (originDoc.pid === oldId) {
-          originDoc.pid = newId
+    const entries = docs.map(doc => ({ doc, id: new Types.ObjectId() }));
+    const idMapping = new Map(entries.filter(({ doc }) => doc._id).map(({ doc, id }) => [doc._id, id.toString()]));
+    let { targetFolderId } = params;
+    const invalidTargetMessage = '目标目录已失效，请重新选择';
+    if (cover && targetFolderId === undefined) {
+      const roots = docs.filter(doc => !idMapping.has(doc.pid));
+      const mountedRoots = roots.filter(doc => doc.pid);
+      if (mountedRoots.length > 0) {
+        targetFolderId = mountedRoots[0].pid;
+        if (roots.some(doc => doc.pid !== targetFolderId)) {
+          return throwError(1001, invalidTargetMessage);
         }
-      })
+      }
+    }
+    if (targetFolderId) {
+      const targetExists = Types.ObjectId.isValid(targetFolderId) && await this.docModel.exists({
+        _id: targetFolderId,
+        projectId,
+        isFolder: true,
+        isEnabled: true,
+      });
+      if (!targetExists) return throwError(1001, invalidTargetMessage);
+    }
+
+    const importUserName = this.ctx.tokenInfo?.loginName || 'imported';
+    const convertDocs = entries.map(({ doc: docInfo, id }) => {
       const isFolder = docInfo.isFolder ?? (docInfo.info?.type === 'folder');
       const requestUrl = docInfo.item?.url as { host?: string; prefix?: string } | undefined;
       if (requestUrl && !requestUrl.host && requestUrl.prefix) {
         requestUrl.host = requestUrl.prefix;
       }
-      docInfo.projectId = projectId;
-      docInfo._id = newId;
-      docInfo.isFolder = isFolder;
-      docInfo.info = {
-        ...docInfo.info,
-        creator: docInfo.info?.creator || importUserName,
-        maintainer: docInfo.info?.maintainer || importUserName,
-      };
       if (!isFolder && docInfo.item) {
         docInfo.item.method = (docInfo.item.method?.toUpperCase() as RequestMethod) || 'GET';
       }
-      return docInfo;
-    })
-    const convertHosts = hosts && hosts.map(host => {
-      host._id = new Types.ObjectId().toString();
-      host.projectId = projectId;
-      return host;
-    })
+      return {
+        ...docInfo,
+        _id: id,
+        pid: idMapping.get(docInfo.pid) ?? targetFolderId ?? docInfo.pid,
+        projectId,
+        isFolder,
+        info: {
+          ...docInfo.info,
+          creator: docInfo.info?.creator || importUserName,
+          maintainer: docInfo.info?.maintainer || importUserName,
+        },
+      };
+    });
+    const convertHosts = cover && targetFolderId ? [] : hosts.map(host => ({
+      ...host,
+      _id: new Types.ObjectId(),
+      projectId,
+    }));
+    const activeProjectRecords = { projectId, isEnabled: true };
+    let replacedDocIds: Types.ObjectId[] = [];
+    let replacedHostIds: Types.ObjectId[] = [];
     if (cover) {
-      await this.docModel.updateMany({ projectId }, { $set: { isEnabled: false } })
-      await this.docPrefixModel.updateMany({ projectId }, { $set: { isEnabled: false } });
+      if (targetFolderId) {
+        const projectDocs = await this.docModel.find({ projectId }, { pid: 1, isEnabled: 1 }).lean();
+        const childrenByPid = new Map<string, typeof projectDocs>();
+        for (const doc of projectDocs) {
+          const children = childrenByPid.get(doc.pid) ?? [];
+          children.push(doc);
+          childrenByPid.set(doc.pid, children);
+        }
+        const subtreeIds = new Set([targetFolderId]);
+        for (const parentId of subtreeIds) {
+          for (const child of childrenByPid.get(parentId) ?? []) {
+            const childId = child._id.toString();
+            if (subtreeIds.has(childId)) continue;
+            subtreeIds.add(childId);
+            if (child.isEnabled) replacedDocIds.push(child._id);
+          }
+        }
+      } else {
+        const [projectDocs, projectHosts] = await Promise.all([
+          this.docModel.find(activeProjectRecords, { _id: 1 }).lean(),
+          this.docPrefixModel.find(activeProjectRecords, { _id: 1 }).lean(),
+        ]);
+        replacedDocIds = projectDocs.map(doc => doc._id);
+        replacedHostIds = projectHosts.map(host => host._id);
+      }
     }
-    await this.docPrefixModel.create(convertHosts);
-    await this.docModel.create(convertDocs)
-    const docLen = await this.docModel.find({ projectId, isFolder: false, isEnabled: true }).countDocuments();
-    await this.projectModel.findByIdAndUpdate({ _id: projectId }, { $set: { docNum: docLen }});
-    return;
+    const replacementTime = new Date();
+    const replacedDocFilter = { ...activeProjectRecords, _id: { $in: replacedDocIds } };
+    const replacedHostFilter = { ...activeProjectRecords, _id: { $in: replacedHostIds } };
+    try {
+      await this.docPrefixModel.insertMany(convertHosts);
+      await this.docModel.insertMany(convertDocs);
+      if (targetFolderId && !await this.docModel.exists({
+        _id: targetFolderId,
+        projectId,
+        isFolder: true,
+        isEnabled: true,
+      })) {
+        return throwError(1001, invalidTargetMessage);
+      }
+      const disableRecords = { $set: { isEnabled: false, updatedAt: replacementTime } };
+      if (replacedDocIds.length > 0) {
+        await this.docModel.updateMany(replacedDocFilter, disableRecords, { timestamps: false });
+      }
+      if (replacedHostIds.length > 0) {
+        await this.docPrefixModel.updateMany(replacedHostFilter, disableRecords, { timestamps: false });
+      }
+      const docNum = await this.docModel.countDocuments({ ...activeProjectRecords, isFolder: false });
+      await this.projectModel.findByIdAndUpdate(projectId, { $set: { docNum } });
+    } catch (error) {
+      const rollback = await Promise.allSettled([
+        this.docModel.deleteMany({ projectId, _id: { $in: convertDocs.map(doc => doc._id) } }),
+        this.docPrefixModel.deleteMany({ projectId, _id: { $in: convertHosts.map(host => host._id) } }),
+        this.docModel.updateMany(
+          { ...replacedDocFilter, isEnabled: false, updatedAt: replacementTime },
+          { $set: { isEnabled: true } },
+        ),
+        this.docPrefixModel.updateMany(
+          { ...replacedHostFilter, isEnabled: false, updatedAt: replacementTime },
+          { $set: { isEnabled: true } },
+        ),
+      ]);
+      const rollbackErrors = rollback.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+      if (rollbackErrors.length > 0) {
+        throw new AggregateError([error, ...rollbackErrors.map(result => result.reason)], '回滚文档导入失败');
+      }
+      throw error;
+    }
   }
   
 }
