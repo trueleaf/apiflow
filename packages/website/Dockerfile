@@ -13,18 +13,11 @@ RUN npm ci
 COPY packages/website/ ./
 RUN npm run build
 
-FROM node:20-alpine AS runtime
+FROM nginx:1.27-alpine AS runtime
 
-WORKDIR /app
-
-COPY --from=build /app/packages/website/.next/standalone ./
-COPY --from=build /app/packages/website/.next/static ./.next/static
-COPY --from=build /app/packages/website/public ./public
-
-ENV NODE_ENV=production
-ENV PORT=3000
-ENV HOSTNAME="0.0.0.0"
+COPY --from=build /app/packages/website/out /usr/share/nginx/html
+COPY packages/website/deploy/nginx.conf /etc/nginx/conf.d/default.conf
 
 EXPOSE 3000
 
-CMD ["node", "server.js"]
+CMD ["nginx", "-g", "daemon off;"]

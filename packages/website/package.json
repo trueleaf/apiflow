@@ -2,10 +2,14 @@
   "name": "website",
   "version": "0.9.81",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "next dev --turbopack",
     "build": "next build",
-    "start": "next start",
+    "type-check": "tsc --noEmit",
+    "start": "node --experimental-strip-types scripts/preview.mjs",
+    "esa:dev": "node --experimental-strip-types scripts/preview.mjs",
+    "esa:deploy": "npm run build && esa-cli deploy",
     "lint": "eslint"
   },
   "dependencies": {
@@ -23,6 +27,7 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "esa-cli": "1.0.13",
     "eslint": "^9",
     "eslint-config-next": "^15.1.6",
     "tailwindcss": "^4",

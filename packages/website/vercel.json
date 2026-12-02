@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build",
+  "outputDirectory": "out",
+  "cleanUrls": true,
+  "trailingSlash": false,
+  "proxy": {
+    "entrypoint": "deploy/vercel.ts",
+    "matcher": ["/", "/deployment-guide", "/product-showcase", "/usage-docs"]
+  }
+}

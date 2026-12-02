@@ -1,0 +1,10 @@
+{
+  "name": "apiflow-website",
+  "description": "Apiflow marketing website",
+  "entry": "./deploy/esa.ts",
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build",
+  "assets": {
+    "directory": "./out"
+  }
+}

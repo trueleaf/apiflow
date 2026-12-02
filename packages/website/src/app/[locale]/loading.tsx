@@ -1,7 +1,8 @@
-import { getTranslations } from 'next-intl/server';
+'use client';
+import {useTranslations} from 'next-intl';
 
-export default async function Loading() {
-  const t = await getTranslations();
+export default function Loading() {
+  const t = useTranslations();
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-50">
