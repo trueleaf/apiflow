@@ -11,12 +11,21 @@ on:
         type: string
         required: false
         default: ''
+      website_only:
+        description: 仅补发官网镜像
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
+env:
+  WEBSITE_DOCKERHUB_IMAGE: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/apiflow-website
+  WEBSITE_ACR_IMAGE: ${{ secrets.ALIYUN_REGISTRY }}/${{ secrets.ALIYUN_NAMESPACE }}/apiflow-website
 
 jobs:
   build-and-push:
+    if: ${{ !inputs.website_only }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -27,9 +36,6 @@ jobs:
           - service: web
             image: apiflow-web
             dockerfile: packages/web/Dockerfile
-          - service: website
-            image: apiflow-website
-            dockerfile: packages/website/Dockerfile
           - service: mongo
             image: apiflow-mongo
             dockerfile: deploy/mongo/Dockerfile
@@ -97,3 +103,143 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  build-website:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to Aliyun ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ALIYUN_REGISTRY }}
+          username: ${{ secrets.ALIYUN_USERNAME }}
+          password: ${{ secrets.ALIYUN_PASSWORD }}
+
+      - name: Website metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          context: git
+          images: ${{ env.WEBSITE_DOCKERHUB_IMAGE }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ inputs.release_tag }}
+            type=ref,event=tag
+
+      - name: Build website on the native runner
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packages/website/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,"name=${{ env.WEBSITE_DOCKERHUB_IMAGE }},${{ env.WEBSITE_ACR_IMAGE }}",push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=website-${{ matrix.arch }}
+          cache-to: type=gha,scope=website-${{ matrix.arch }},mode=max
+
+      - name: Verify localized website routes
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          container=$(docker run --pull=always --detach --publish 127.0.0.1::3000 "$WEBSITE_DOCKERHUB_IMAGE@$DIGEST")
+          trap 'docker rm --force "$container" >/dev/null' EXIT
+          address=$(docker port "$container" 3000/tcp)
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 --max-time 5 "http://$address/zh" --output /dev/null
+          curl --fail --silent --show-error --max-time 5 "http://$address/en" --output /dev/null
+
+      - name: Save verified image digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p website-digests
+          printf '%s\n' "$DIGEST" > "website-digests/$ARCH"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: website-digest-${{ matrix.arch }}
+          path: website-digests/${{ matrix.arch }}
+          if-no-files-found: error
+
+  publish-website:
+    needs: build-website
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to Aliyun ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ALIYUN_REGISTRY }}
+          username: ${{ secrets.ALIYUN_USERNAME }}
+          password: ${{ secrets.ALIYUN_PASSWORD }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: website-digest-*
+          merge-multiple: true
+          path: website-digests
+
+      - name: Website metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          context: git
+          images: |
+            ${{ env.WEBSITE_DOCKERHUB_IMAGE }}
+            ${{ env.WEBSITE_ACR_IMAGE }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ inputs.release_tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.release_tag }}
+            type=ref,event=tag
+            type=raw,value=${{ inputs.release_tag }},enable=${{ inputs.release_tag != '' }}
+            type=sha
+            type=raw,value=latest
+
+      - name: Publish the verified multi-platform image
+        env:
+          WEBSITE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          amd64=$(cat website-digests/amd64)
+          arm64=$(cat website-digests/arm64)
+          [[ "$amd64" =~ ^sha256:[a-f0-9]{64}$ && "$arm64" =~ ^sha256:[a-f0-9]{64}$ ]]
+          for image in "$WEBSITE_DOCKERHUB_IMAGE" "$WEBSITE_ACR_IMAGE"; do
+            tags=()
+            while IFS= read -r tag; do
+              if [[ "$tag" == "$image:"* ]]; then tags+=(--tag "$tag"); fi
+            done <<< "$WEBSITE_TAGS"
+            [[ ${#tags[@]} -gt 0 ]]
+            docker buildx imagetools create "${tags[@]}" "$image@$amd64" "$image@$arm64"
+          done
