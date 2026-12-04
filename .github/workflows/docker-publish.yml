@@ -128,13 +128,6 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Log in to Aliyun ACR
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ secrets.ALIYUN_REGISTRY }}
-          username: ${{ secrets.ALIYUN_USERNAME }}
-          password: ${{ secrets.ALIYUN_PASSWORD }}
-
       - name: Website metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -154,7 +147,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           provenance: false
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,"name=${{ env.WEBSITE_DOCKERHUB_IMAGE }},${{ env.WEBSITE_ACR_IMAGE }}",push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ env.WEBSITE_DOCKERHUB_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=website-${{ matrix.arch }}
           cache-to: type=gha,scope=website-${{ matrix.arch }},mode=max
 
@@ -185,7 +178,7 @@ jobs:
 
   publish-website:
     needs: build-website
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -236,11 +229,17 @@ jobs:
           amd64=$(cat website-digests/amd64)
           arm64=$(cat website-digests/arm64)
           [[ "$amd64" =~ ^sha256:[a-f0-9]{64}$ && "$arm64" =~ ^sha256:[a-f0-9]{64}$ ]]
+          sources=("$WEBSITE_DOCKERHUB_IMAGE@$amd64" "$WEBSITE_DOCKERHUB_IMAGE@$arm64")
           for image in "$WEBSITE_DOCKERHUB_IMAGE" "$WEBSITE_ACR_IMAGE"; do
             tags=()
             while IFS= read -r tag; do
               if [[ "$tag" == "$image:"* ]]; then tags+=(--tag "$tag"); fi
             done <<< "$WEBSITE_TAGS"
             [[ ${#tags[@]} -gt 0 ]]
-            docker buildx imagetools create "${tags[@]}" "$image@$amd64" "$image@$arm64"
+            docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+            if [[ "$image" == "$WEBSITE_DOCKERHUB_IMAGE" ]]; then
+              digest=$(docker buildx imagetools inspect "${tags[1]}" --format '{{.Manifest.Digest}}')
+              [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+              sources=("$WEBSITE_DOCKERHUB_IMAGE@$digest")
+            fi
           done
