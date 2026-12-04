@@ -164,8 +164,9 @@ jobs:
         run: |
           container=$(docker run --pull=always --detach --publish 127.0.0.1::3000 "$WEBSITE_DOCKERHUB_IMAGE@$DIGEST")
           trap 'docker rm --force "$container" >/dev/null' EXIT
+          trap 'docker logs "$container"' ERR
           address=$(docker port "$container" 3000/tcp)
-          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 --max-time 5 "http://$address/zh" --output /dev/null
+          curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 30 --max-time 5 "http://$address/zh" --output /dev/null
           curl --fail --silent --show-error --max-time 5 "http://$address/en" --output /dev/null
 
       - name: Save verified image digest
