@@ -66,6 +66,7 @@ export class HttpProxyController {
           const result = await this.httpProxyService.proxyStreamRequest(modifiedParams);
           
           if ('error' in result) {
+            this.ctx.status = 502;
             return {
               success: false,
               code: result.code,
@@ -138,6 +139,7 @@ export class HttpProxyController {
             const result = await this.httpProxyService.proxyStreamRequest(modifiedParams);
             
             if ('error' in result) {
+              this.ctx.status = 502;
               return {
                 success: false,
                 code: result.code,
@@ -191,6 +193,7 @@ export class HttpProxyController {
       const result = await this.httpProxyService.proxyStreamRequest(body);
       
       if ('error' in result) {
+        this.ctx.status = 502;
         return {
           success: false,
           code: result.code,

@@ -34,6 +34,8 @@ pub struct HttpRequest {
     pub follow_redirect: bool,
     pub max_redirects: usize,
     pub max_send_file_size: u64,
+    #[serde(default)]
+    pub allow_expired_certificate_once: bool,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +60,10 @@ pub struct HttpEvent {
     pub data: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_retry_certificate_expiry: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field_id: Option<String>,
 }

@@ -1,5 +1,12 @@
 export default {
   '文件不存在': 'File does not exist',
+  'HTTPS 证书已过期': 'The HTTPS certificate has expired',
+  'HTTPS 证书与请求域名不匹配': 'The HTTPS certificate does not match the requested hostname',
+  'HTTPS 证书颁发机构不受信任': 'The HTTPS certificate issuer is not trusted',
+  'HTTPS 证书尚未生效': 'The HTTPS certificate is not yet valid',
+  'HTTPS 证书校验失败': 'HTTPS certificate verification failed',
+  '仅本次忽略过期并重试': 'Ignore expiration and retry once',
+  '确认向 {origin} 重新发送本次请求，并忽略其服务器证书过期？': 'Resend this request to {origin} and allow its expired server certificate?',
   'Mock 端口被占用': 'The Mock port is already in use',
   'Mock 路径已被使用': 'The Mock path is already in use',
   desktop: { loadFailed: 'Workspace failed to load', loadFailedDescription: 'Check your connection and page address, or open the bundled local version.', retry: 'Retry', useLocal: 'Use local version' },

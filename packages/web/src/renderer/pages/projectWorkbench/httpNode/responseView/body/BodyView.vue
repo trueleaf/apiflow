@@ -356,7 +356,16 @@
           </template>
         </el-alert>
       </div>
-      <div v-else class="red">{{ httpNodeResponseStore.responseInfo.responseData.errorData }}</div>
+      <div v-else>
+        <div class="red">{{ httpNodeResponseStore.responseInfo.responseData.errorData }}</div>
+        <el-button
+          v-if="httpNodeResponseStore.certificateExpiryRetry"
+          class="mt-2"
+          @click="confirmCertificateExpiryRetry"
+        >
+          {{ t('仅本次忽略过期并重试') }}
+        </el-button>
+      </div>
     </div>
     <video ref="videoRef" v-show="false"></video>
   </div>
@@ -374,7 +383,7 @@ import SSseView from '@/components/common/sseView/ClSseView.vue'
 import { useProjectNav } from '@/store/projectWorkbench/projectNavStore';
 import { useHttpNode } from '@/store/httpNode/httpNodeStore';
 import { useHttpNodeConfig } from '@/store/httpNode/httpNodeConfigStore';
-import { ElDialog } from 'element-plus';
+import { ElDialog, ElMessageBox } from 'element-plus';
 import beautify, { html as htmlBeautify, css as cssBeautify } from 'js-beautify';
 import worker from '@/worker/prettier.worker.ts?worker&inline';
 import { Download, Loading } from '@element-plus/icons-vue';
@@ -408,6 +417,25 @@ const isRedirectStatusCode = computed(() => {
 });
 const videoRef = ref<HTMLVideoElement>();
 const { t } = useI18n()
+// 确认后仅重试仍在显示的失败请求
+const confirmCertificateExpiryRetry = async () => {
+  const retry = httpNodeResponseStore.certificateExpiryRetry;
+  if (!retry) return;
+  try {
+    await ElMessageBox.confirm(
+      t('确认向 {origin} 重新发送本次请求，并忽略其服务器证书过期？', { origin: retry.origin }),
+      t('HTTPS 证书已过期'),
+      {
+        type: 'warning',
+        confirmButtonText: t('仅本次忽略过期并重试'),
+        cancelButtonText: t('取消'),
+      },
+    );
+  } catch {
+    return;
+  }
+  if (httpNodeResponseStore.certificateExpiryRetry === retry) retry.run();
+};
 const clientDownloadUrl = 'https://github.com/trueleaf/apiflow/releases'
 const isDesktopEnv = isDesktop()
 const showClientDownloadLink = computed(() => {

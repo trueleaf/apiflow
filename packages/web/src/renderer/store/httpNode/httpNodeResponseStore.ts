@@ -1,6 +1,6 @@
 import { ApidocCookieInfo } from "@src/types"
 import { defineStore } from "pinia"
-import { computed, ref } from "vue"
+import { computed, ref, shallowRef } from "vue"
 import { generateEmptyResponse } from "@/helper"
 import { ChunkWithTimestampe, DeepPartial, ResponseInfo } from "@src/types"
 import { assign } from "lodash-es"
@@ -8,6 +8,7 @@ import { assign } from "lodash-es"
 export const useHttpNodeResponse = defineStore('httpNodeResponse', () => {
   const responseInfo = ref<ResponseInfo>(generateEmptyResponse())
   const requestState = ref<'waiting' | 'sending' | 'response' | 'finish'>('waiting'); //请求状态
+  const certificateExpiryRetry = shallowRef<{ origin: string; run: () => void } | null>(null);
   // 判断已完成响应是否没有正文
   const isResponseBodyEmpty = computed(() => {
     const { statusCode, bodyByteLength, responseData } = responseInfo.value;
@@ -59,6 +60,7 @@ export const useHttpNodeResponse = defineStore('httpNodeResponse', () => {
     responseInfo.value.responseData.fileData.url = blobUrl;
   }
   const changeRequestState = (payload: 'waiting' | 'sending' | 'response' | 'finish') => {
+    if (payload === 'sending' || payload === 'waiting') certificateExpiryRetry.value = null;
     requestState.value = payload
   }
   const changeCookies = (payload: ApidocCookieInfo[]) => {
@@ -68,6 +70,7 @@ export const useHttpNodeResponse = defineStore('httpNodeResponse', () => {
     assign(loadingProcess.value, payload)
   }
   const clearResponse = () => {
+    certificateExpiryRetry.value = null;
     responseInfo.value = generateEmptyResponse()
   }
   // 设置某个文档id是否允许缓存,超大返回数据不允许缓存
@@ -83,6 +86,7 @@ export const useHttpNodeResponse = defineStore('httpNodeResponse', () => {
     cookies,
     loadingProcess,
     requestState,
+    certificateExpiryRetry,
     isResponseBodyEmpty,
     rawResponseBody,
     responseCacheAllowedMap,

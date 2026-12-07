@@ -3,6 +3,7 @@ import { fileTypeFromBuffer } from 'file-type';
 import { generateEmptyResponse } from '@/helper';
 import { config } from '@src/config/config';
 import { i18n } from '@/i18n';
+import { getCertificateErrorMessage } from '@/server/request/certificateError';
 import type { CanApiflowParseType, HttpRequestOptions, ResponseInfo } from '@src/types';
 import type { DesktopHttpEvent, DesktopHttpRequest, DesktopResponseHead } from '@src/types/desktop';
 
@@ -14,6 +15,7 @@ export const createDesktopRequest = (options: HttpRequestOptions, requestId: str
     followRedirect: options.followRedirect ?? config.httpNodeConfig.followRedirect,
     maxRedirects: options.maxRedirects ?? config.httpNodeConfig.maxRedirects,
     maxSendFileSize: options.maxSendFileSize ?? config.httpNodeConfig.maxSendFileSize,
+    allowExpiredCertificateOnce: options.allowExpiredCertificateOnce,
     body: !body ? null : body.type === 'formdata'
       ? { kind: body.type, fields: body.value.map(field => ({ ...field, kind: field.type })) }
       : body.type === 'binary' ? { kind: body.type, path: body.value.path }
@@ -79,12 +81,13 @@ export const sendDesktopRequest = async (options: HttpRequestOptions): Promise<v
     }
     if (event.kind === 'error' || event.kind === 'file-error') {
       finished = true;
-      const message = event.message === 'FILE_NOT_FOUND' ? i18n.global.t('文件不存在') : event.message || 'HTTP_REQUEST_FAILED';
+      const message = getCertificateErrorMessage(event.code)
+        ?? (event.message === 'FILE_NOT_FOUND' ? i18n.global.t('文件不存在') : event.message || 'HTTP_REQUEST_FAILED');
       if (event.kind === 'file-error' && event.fieldId && options.onReadFileFormDataError) {
         options.onReadFileFormDataError({ id: event.fieldId, msg: message, fullMsg: message });
       } else if (event.kind === 'file-error' && options.body?.type === 'binary' && options.onReadBinaryDataError) {
         options.onReadBinaryDataError({ msg: message, fullMsg: message });
-      } else options.onError(new Error(message));
+      } else options.onError(new Error(message), event.canRetryCertificateExpiry);
       return;
     }
     if (event.kind === 'redirect' && event.response) {

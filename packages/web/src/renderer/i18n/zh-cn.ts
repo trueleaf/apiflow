@@ -5,6 +5,13 @@
 */
 export default {
   '文件不存在': '文件不存在',
+  'HTTPS 证书已过期': 'HTTPS 证书已过期',
+  'HTTPS 证书与请求域名不匹配': 'HTTPS 证书与请求域名不匹配',
+  'HTTPS 证书颁发机构不受信任': 'HTTPS 证书颁发机构不受信任',
+  'HTTPS 证书尚未生效': 'HTTPS 证书尚未生效',
+  'HTTPS 证书校验失败': 'HTTPS 证书校验失败',
+  '仅本次忽略过期并重试': '仅本次忽略过期并重试',
+  '确认向 {origin} 重新发送本次请求，并忽略其服务器证书过期？': '确认向 {origin} 重新发送本次请求，并忽略其服务器证书过期？',
   'Mock 端口被占用': 'Mock 端口被占用',
   'Mock 路径已被使用': 'Mock 路径已被使用',
   desktop: { loadFailed: '工作区加载失败', loadFailedDescription: '请检查网络或在线页面地址，也可以打开随应用安装的本地版本。', retry: '重试', useLocal: '使用本地版本' },

@@ -167,13 +167,14 @@ export type HttpRequestOptions = {
   followRedirect?: boolean;
   maxRedirects?: number;
   maxSendFileSize?: number;
+  allowExpiredCertificateOnce?: boolean;
   signal: (cancelRequest: () => void) => void;
   onResponse?: (responseInfo: ResponseInfo) => void;
   onResponseEnd?: (responseInfo: ResponseInfo) => void;
   onResponseData?: (chunk: ChunkWithTimestampe, loadedLength: number, totalLength: number) => void;
   onReadFileFormDataError?: (options: { id: string, msg: string, fullMsg: string }) => void;
   onReadBinaryDataError?: (options: { msg: string, fullMsg: string }) => void;
-  onError: (error: Error) => void,
+  onError: (error: Error, canRetryCertificateExpiry?: boolean) => void,
   onAbort?: () => void,
   beforeRedirect: (options: RedirectOptions) => void,
   beforeRetry?: (error: Error, retryCount: number) => void,

@@ -1,5 +1,6 @@
 mod files;
 mod http;
+mod http_tls;
 mod types;
 mod websocket;
 mod script;
@@ -160,7 +161,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 app.state::<mock::Mocks>().shutdown();
                 for owner in ["content", "topbar", "executor"] { app.state::<websocket::Connections>().cancel_owner(owner); }
-                if let Ok(requests) = app.state::<http::Requests>().0.lock() { for cancellation in requests.values() { cancellation.cancel(); } }
+                app.state::<http::Requests>().cancel_all();
             }
         });
 }

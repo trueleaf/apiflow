@@ -1,15 +1,31 @@
 use crate::types::{HttpEvent, HttpRequest, ResponseHead};
+use crate::http_tls::{certificate_error_code, create_expiry_retry_client, CERTIFICATE_EXPIRED};
 use futures_util::StreamExt;
 use reqwest::{header, multipart, Client, Method, Url};
-use std::{collections::HashMap, path::Path, sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
-use tauri::{ipc::Channel, State, Webview};
+use std::{collections::HashMap, path::Path, sync::Mutex, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use tauri::{ipc::{Channel, JavaScriptChannelId}, State, Webview};
 use tokio_util::{io::ReaderStream, sync::CancellationToken};
 
+struct ActiveRequest {
+    output: String,
+    cancellation: CancellationToken,
+    completion: CancellationToken,
+    completed_at: Option<Instant>,
+}
 #[derive(Default)]
-pub struct Requests(pub Mutex<HashMap<(String, String), CancellationToken>>);
+pub struct Requests(Mutex<HashMap<(String, String), ActiveRequest>>);
 impl Requests {
     pub fn cancel_owner(&self, owner: &str) {
-        if let Ok(requests) = self.0.lock() { for ((view, _), token) in requests.iter() { if view == owner { token.cancel(); } } }
+        if let Ok(requests) = self.0.lock() {
+            for ((view, _), request) in requests.iter() {
+                if view == owner { request.cancellation.cancel(); }
+            }
+        }
+    }
+    pub fn cancel_all(&self) {
+        if let Ok(requests) = self.0.lock() {
+            for request in requests.values() { request.cancellation.cancel(); }
+        }
     }
 }
 // 创建应用共享的 HTTP 客户端和连接池
@@ -20,7 +36,7 @@ pub fn timestamp() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 fn event(kind: &'static str) -> HttpEvent {
-    HttpEvent { kind, timestamp: timestamp(), response: None, data: None, message: None, field_id: None }
+    HttpEvent { kind, timestamp: timestamp(), response: None, data: None, message: None, code: None, can_retry_certificate_expiry: None, field_id: None }
 }
 async fn file_part(path: &str, limit: u64) -> Result<multipart::Part, String> {
     let file = tokio::fs::File::open(path).await.map_err(|error| if error.kind() == std::io::ErrorKind::NotFound { "FILE_NOT_FOUND".to_owned() } else { error.to_string() })?;
@@ -35,6 +51,12 @@ async fn file_part(path: &str, limit: u64) -> Result<multipart::Part, String> {
 async fn run_request(client: &Client, options: HttpRequest, output: &Channel<HttpEvent>) -> Result<(), String> {
     let mut url = Url::parse(&options.url).map_err(|error| error.to_string())?;
     if !matches!(url.scheme(), "http" | "https") { return Err("UNSUPPORTED_URL_SCHEME".into()); }
+    let retry_client = if options.allow_expired_certificate_once && url.scheme() == "https" {
+        let roots = webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect();
+        Some(create_expiry_retry_client(&url, roots)?)
+    } else {
+        None
+    };
     let mut method = Method::from_bytes(options.method.to_uppercase().as_bytes()).map_err(|error| error.to_string())?;
     let mut headers = header::HeaderMap::new();
     for (name, value) in &options.headers {
@@ -46,7 +68,8 @@ async fn run_request(client: &Client, options: HttpRequest, output: &Channel<Htt
     let mut body = options.body.clone();
     let mut redirects = 0;
     loop {
-        let mut request = client.request(method.clone(), url.clone()).headers(headers.clone());
+        let current_client = if redirects == 0 { retry_client.as_ref().unwrap_or(client) } else { client };
+        let mut request = current_client.request(method.clone(), url.clone()).headers(headers.clone());
         if let Some(body) = &body {
             match body.kind.as_str() {
                 "formdata" => {
@@ -98,7 +121,19 @@ async fn run_request(client: &Client, options: HttpRequest, output: &Channel<Htt
         }
         let built = request.build().map_err(|error| error.to_string())?;
         let request_headers = built.headers().iter().map(|(name, value)| (name.to_string(), value.to_str().unwrap_or_default().to_owned())).collect();
-        let response = client.execute(built).await.map_err(|error| error.to_string())?;
+        let response = match current_client.execute(built).await {
+            Ok(response) => response,
+            Err(error) => {
+                let mut failure = event("error");
+                failure.code = certificate_error_code(&error);
+                failure.message = Some(error.to_string());
+                if redirects == 0 && url.scheme() == "https" && retry_client.is_none() && failure.code == Some(CERTIFICATE_EXPIRED) {
+                    failure.can_retry_certificate_expiry = Some(true);
+                }
+                output.send(failure).map_err(|error| error.to_string())?;
+                return Ok(());
+            }
+        };
         let status = response.status();
         let response_headers = response.headers().keys().map(|name| {
             (name.to_string(), response.headers().get_all(name).iter().map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()).collect())
@@ -149,20 +184,38 @@ async fn run_request(client: &Client, options: HttpRequest, output: &Channel<Htt
     }
 }
 #[tauri::command]
-pub async fn http_request(webview: Webview, requests: State<'_, Requests>, client: State<'_, Client>, options: HttpRequest, output: Channel<HttpEvent>) -> Result<(), String> {
+pub async fn http_request(webview: Webview, requests: State<'_, Requests>, client: State<'_, Client>, options: HttpRequest, output: String) -> Result<(), String> {
     if options.request_id.is_empty() { return Err("MISSING_REQUEST_ID".into()); }
+    let channel_id: JavaScriptChannelId = output.parse().map_err(|error: &'static str| error.to_owned())?;
     let key = (webview.label().to_owned(), options.request_id.clone());
     let cancellation = CancellationToken::new();
-    {
+    let completion = CancellationToken::new();
+    let duplicate = {
         let mut active = requests.0.lock().map_err(|error| error.to_string())?;
-        if active.contains_key(&key) { return Err("DUPLICATE_REQUEST_ID".into()); }
-        active.insert(key.clone(), cancellation.clone());
+        active.retain(|_, request| request.completed_at.is_none_or(|time| time.elapsed() < Duration::from_secs(60)));
+        if let Some(request) = active.get(&key) {
+            if request.output != output { return Err("DUPLICATE_REQUEST_ID".into()); }
+            Some(request.completion.clone())
+        } else {
+            active.insert(key.clone(), ActiveRequest {
+                output, cancellation: cancellation.clone(), completion: completion.clone(), completed_at: None,
+            });
+            None
+        }
+    };
+    // IPC 回退重投时沿用原请求的输出通道
+    if let Some(duplicate) = duplicate {
+        duplicate.cancelled().await;
+        return Ok(());
     }
+    let _completion_guard = completion.drop_guard();
+    let output: Channel<HttpEvent> = channel_id.channel_on(webview);
     if let Err(error) = output.send(event("start")) {
         requests.0.lock().map_err(|error| error.to_string())?.remove(&key);
         return Err(error.to_string());
     }
     let timeout = options.timeout;
+    let keep_retry_id = options.allow_expired_certificate_once;
     let run = async {
         if timeout == 0 { run_request(&client, options, &output).await }
         else { tokio::time::timeout(Duration::from_millis(timeout), run_request(&client, options, &output)).await.map_err(|_| "REQUEST_TIMEOUT".to_owned())? }
@@ -171,7 +224,15 @@ pub async fn http_request(webview: Webview, requests: State<'_, Requests>, clien
         result = run => result,
         _ = cancellation.cancelled() => output.send(event("abort")).map_err(|error| error.to_string()),
     };
-    requests.0.lock().map_err(|error| error.to_string())?.remove(&key);
+    {
+        let mut active = requests.0.lock().map_err(|error| error.to_string())?;
+        // 保留已完成的单次重试记录，避免 IPC 回退再次发送
+        if keep_retry_id {
+            if let Some(request) = active.get_mut(&key) { request.completed_at = Some(Instant::now()); }
+        } else {
+            active.remove(&key);
+        }
+    }
     if let Err(message) = result {
         let mut failure = event("error");
         failure.message = Some(message);
@@ -181,8 +242,8 @@ pub async fn http_request(webview: Webview, requests: State<'_, Requests>, clien
 }
 #[tauri::command]
 pub fn http_cancel(webview: Webview, requests: State<'_, Requests>, request_id: String) -> Result<(), String> {
-    if let Some(cancellation) = requests.0.lock().map_err(|error| error.to_string())?.get(&(webview.label().to_owned(), request_id)) {
-        cancellation.cancel();
+    if let Some(request) = requests.0.lock().map_err(|error| error.to_string())?.get(&(webview.label().to_owned(), request_id)) {
+        request.cancellation.cancel();
     }
     Ok(())
 }

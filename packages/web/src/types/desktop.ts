@@ -26,6 +26,7 @@ export type DesktopHttpRequest = {
   followRedirect: boolean;
   maxRedirects: number;
   maxSendFileSize: number;
+  allowExpiredCertificateOnce?: boolean;
   body: null | {
     kind: 'json' | 'raw' | 'urlencoded' | 'binary' | 'formdata';
     text?: string;
@@ -49,5 +50,7 @@ export type DesktopHttpEvent = {
   response?: DesktopResponseHead;
   data?: number[];
   message?: string;
+  code?: string;
+  canRetryCertificateExpiry?: boolean;
   fieldId?: string;
 };

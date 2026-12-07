@@ -1,6 +1,6 @@
 [package]
 name = "apiflow-desktop"
-version = "0.9.85"
+version = "0.9.86"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -28,6 +28,9 @@ serde_json = "1"
 tokio = { version = "1", features = ["fs", "io-util", "net", "sync", "time", "macros"] }
 tokio-util = { version = "0.7", features = ["io", "rt"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "multipart", "gzip", "brotli", "deflate", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webpki-roots = "1"
+x509-cert = { version = "0.2", default-features = false }
 futures-util = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
 mime_guess = "2"

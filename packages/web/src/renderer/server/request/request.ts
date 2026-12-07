@@ -563,6 +563,7 @@ export const sendRequest = async (options?: { abortSignal?: AbortSignal }) => {
   const redirectList = ref<ResponseInfo['redirectList']>([]);
   const projectWorkbenchStore = useProjectWorkbench();
   const httpNodeResponseStore = useHttpNodeResponse();
+  httpNodeResponseStore.certificateExpiryRetry = null;
   const projectId = projectWorkbenchStore.projectId;
   const runtimeStore = useRuntime();
   const projectNavStore = useProjectNav();
@@ -747,7 +748,7 @@ export const sendRequest = async (options?: { abortSignal?: AbortSignal }) => {
           }
         });
       },
-      onError: (err) => {
+      onError: (err, canRetryCertificateExpiry) => {
         cleanup(); // 清理 worker
         changeResponseInfo({
           redirectList: [],
@@ -756,6 +757,18 @@ export const sendRequest = async (options?: { abortSignal?: AbortSignal }) => {
             errorData: err.message
           }
         });
+        if (canRetryCertificateExpiry && !options?.abortSignal && isDesktop()
+          && projectWorkbenchStore.projectId === projectId
+          && projectNavStore.getSelectedNav(projectId)?._id === selectedNav?._id) {
+          httpNodeResponseStore.certificateExpiryRetry = {
+            origin: new URL(url).origin,
+            run: () => {
+              httpNodeResponseStore.clearResponse();
+              changeRequestState('sending');
+              void window.desktopAPI?.sendRequest({ ...requestOptions, allowExpiredCertificateOnce: true });
+            },
+          };
+        }
         changeRequestState('finish');
       },
       beforeRedirect: (options: RedirectOptions) => {

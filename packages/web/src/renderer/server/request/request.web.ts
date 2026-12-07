@@ -1,5 +1,6 @@
 import { HttpRequestOptions, ResponseInfo, ChunkWithTimestampe } from '@src/types';
 import { appSettingsCache } from '@/cache/settings/appSettingsCache';
+import { getCertificateErrorMessage } from './certificateError';
 
 type ResponseWrapperResult = { code: number; msg: string; data: unknown };
 type ProxyControllerResult = { success: boolean; data?: unknown; message?: string };
@@ -22,7 +23,7 @@ const resolveProxyControllerResult = (value: unknown): ProxyControllerResult => 
   const success = unwrapped.success;
   if (typeof success !== 'boolean') throw new Error('请求失败');
   const message = typeof unwrapped.message === 'string' ? unwrapped.message : '请求失败';
-  if (success !== true) throw new Error(message);
+  if (success !== true) throw new Error(getCertificateErrorMessage(unwrapped.code) ?? message);
   return { success: true, data: unwrapped.data };
 };
 
@@ -78,6 +79,10 @@ const handleSSEStream = async (
     });
 
     if (!response.ok) {
+      if (response.headers.get('content-type')?.includes('application/json')) {
+        const errorBody: unknown = await response.json().catch(() => undefined);
+        if (errorBody !== undefined) resolveProxyControllerResult(errorBody);
+      }
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     }
 
