@@ -8,6 +8,9 @@ import { basename } from 'path';
 import { fileTypeFromBuffer } from 'file-type';
 import mime from 'mime';
 
+// 保留预期的上游失败响应，避免反向代理替换为 HTML 错误页
+const UPSTREAM_REQUEST_FAILED_STATUS = 424;
+
 @Controller('/api/proxy')
 export class HttpProxyController {
   @Inject()
@@ -66,7 +69,7 @@ export class HttpProxyController {
           const result = await this.httpProxyService.proxyStreamRequest(modifiedParams);
           
           if ('error' in result) {
-            this.ctx.status = 502;
+            this.ctx.status = UPSTREAM_REQUEST_FAILED_STATUS;
             return {
               success: false,
               code: result.code,
@@ -139,7 +142,7 @@ export class HttpProxyController {
             const result = await this.httpProxyService.proxyStreamRequest(modifiedParams);
             
             if ('error' in result) {
-              this.ctx.status = 502;
+              this.ctx.status = UPSTREAM_REQUEST_FAILED_STATUS;
               return {
                 success: false,
                 code: result.code,
@@ -193,7 +196,7 @@ export class HttpProxyController {
       const result = await this.httpProxyService.proxyStreamRequest(body);
       
       if ('error' in result) {
-        this.ctx.status = 502;
+        this.ctx.status = UPSTREAM_REQUEST_FAILED_STATUS;
         return {
           success: false,
           code: result.code,
